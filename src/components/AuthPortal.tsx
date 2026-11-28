@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { apiRequest, setAuthToken } from '../lib/api.ts';
 import type { ComputedStudentResult, SchoolSettings, UserProfile } from '../shared/types.ts';
+import { FlyingImagesShowcase } from './FlyingImagesShowcase.tsx';
 import { SchoolImage } from './SchoolImage.tsx';
 
 interface AuthPortalProps {
@@ -912,25 +913,7 @@ export function AuthPortal({
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-slate-950/90 via-slate-950/35 to-emerald-950/40" />
 
-        {Boolean(school.show_ambient_images && school.study_image_url) && (
-          <motion.div
-            animate={{ y: [0, -8, 0] }}
-            transition={{ duration: 6, repeat: Infinity, ease: 'easeInOut' }}
-            className="animate-float-gentle absolute right-10 top-10 w-64 overflow-hidden rounded-xl border border-white/20 bg-slate-900/70 shadow-2xl backdrop-blur-sm"
-          >
-            <SchoolImage
-              src={school.study_image_url}
-              alt="Academic study and laboratory preparation"
-              className="h-36 w-full object-cover"
-            />
-            <div className="p-3 text-xs text-slate-100">
-              <p className="font-semibold">O-Level & A-Level Records</p>
-              <p className="mt-0.5 text-slate-300">
-                Forms I–VI · TIE Curriculum & NECTA-style grading
-              </p>
-            </div>
-          </motion.div>
-        )}
+        <FlyingImagesShowcase school={school} variant="login-inset" />
 
         <div className="absolute bottom-10 left-10 right-10 max-w-2xl text-white">
           <p className="text-xs font-semibold uppercase tracking-widest text-amber-300">

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { motion } from 'motion/react';
 import {
   Bar,
   BarChart,
@@ -29,7 +28,7 @@ import type {
   TopStudentRankings,
   UserProfile,
 } from '../shared/types.ts';
-import { SchoolImage } from './SchoolImage.tsx';
+import { FlyingImagesShowcase } from './FlyingImagesShowcase.tsx';
 
 interface OverviewDashboardProps {
   user: UserProfile;
@@ -342,19 +341,7 @@ export function OverviewDashboard({ user, school, onNavigate }: OverviewDashboar
                 </button>
               </div>
             )}
-            {Boolean(school.show_ambient_images && school.hero_image_url) && (
-              <motion.div
-                animate={{ y: [0, -3, 0] }}
-                transition={{ duration: 7, repeat: Infinity, ease: 'easeInOut' }}
-                className="animate-float-slow hidden h-20 w-44 shrink-0 overflow-hidden rounded-lg border border-slate-200 md:block"
-              >
-                <SchoolImage
-                  src={school.hero_image_url}
-                  alt={school.school_name}
-                  className="h-full w-full object-cover"
-                />
-              </motion.div>
-            )}
+            <FlyingImagesShowcase school={school} variant="overview-banner" />
           </div>
         </div>
 

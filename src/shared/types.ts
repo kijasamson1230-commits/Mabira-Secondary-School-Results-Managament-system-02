@@ -60,6 +60,13 @@ export interface GradingRuleConfig {
   treatMissingAsIncomplete: boolean;
 }
 
+export interface FlyingImageItem {
+  id: string;
+  url: string;
+  title: string;
+  caption: string;
+}
+
 export interface SchoolSettings {
   id: number;
   school_name: string;
@@ -83,6 +90,9 @@ export interface SchoolSettings {
   hero_image_url: string;
   study_image_url: string;
   show_ambient_images: number;
+  flying_images_json?: string;
+  flying_images?: FlyingImageItem[];
+  flying_image_interval_sec?: number;
   updated_at: string;
 }
 

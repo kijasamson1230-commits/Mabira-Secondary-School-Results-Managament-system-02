@@ -32,8 +32,13 @@ async function api(
 }
 
 describe('Mabira SRMS Security, Direct User Provisioning, Multi-Role & Full IT Admin Privileges', () => {
+  const tempBackupsDir = path.join(tempDir, 'backups');
+  const tempUploadsDir = path.join(tempDir, 'uploads');
+
   beforeAll(async () => {
     process.env.MABIRA_DB_PATH = tempDbPath;
+    process.env.MABIRA_BACKUPS_DIR = tempBackupsDir;
+    process.env.MABIRA_UPLOADS_DIR = tempUploadsDir;
     const dbMod = await import('../server/db.ts');
     const srvMod = await import('../server.ts');
     closeDbRef = dbMod.closeDb;
@@ -54,9 +59,7 @@ describe('Mabira SRMS Security, Direct User Provisioning, Multi-Role & Full IT A
   afterAll(async () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
     closeDbRef();
-    for (const suffix of ['', '-wal', '-shm']) {
-      if (fs.existsSync(tempDbPath + suffix)) fs.unlinkSync(tempDbPath + suffix);
-    }
+    fs.rmSync(tempDir, { recursive: true, force: true });
   });
 
   let itAdminToken = '';
@@ -1542,6 +1545,86 @@ describe('Mabira SRMS Security, Direct User Provisioning, Multi-Role & Full IT A
     expect(auditActions).toContain('IT_ADMIN_ACCOUNT_RECOVERED');
     expect(auditActions).toContain('IT_ADMIN_RECOVERY_FAILED');
   });
+
+  it('supports uploading 5+ flying showcase photos, configuring rotation interval, and enforcing RBAC', async () => {
+    // Valid minimal 1x1 transparent PNG bytes
+    const pngBytes = Buffer.from(
+      '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+      'hex'
+    );
+
+    // 1. Non-privileged teacher cannot upload flying photos
+    const blockedFd = new FormData();
+    blockedFd.append('files', new Blob([pngBytes], { type: 'image/png' }), 'blocked.png');
+    const blockedRes = await fetch(`${baseUrl}/api/school/media/flying`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${teacherToken}`,
+        Origin: baseUrl,
+      },
+      body: blockedFd,
+    });
+    expect(blockedRes.status).toBe(403);
+
+    // 2. IT Admin uploads 5 flying showcase photos in a single multi-file upload
+    const fd = new FormData();
+    for (let i = 1; i <= 5; i++) {
+      fd.append('files', new Blob([pngBytes], { type: 'image/png' }), `campus_photo_${i}.png`);
+    }
+    const uploadRes = await fetch(`${baseUrl}/api/school/media/flying`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${itAdminToken}`,
+        Origin: baseUrl,
+      },
+      body: fd,
+    });
+    expect(uploadRes.status).toBe(200);
+    const uploadJson = (await uploadRes.json()) as {
+      addedCount: number;
+      school: {
+        flying_images: Array<{ id: string; url: string; title: string; caption: string }>;
+        flying_image_interval_sec: number;
+      };
+    };
+    expect(uploadJson.addedCount).toBe(5);
+    expect(uploadJson.school.flying_images.length).toBe(5);
+
+    // 3. Configure rotation time interval (8 seconds) and custom titles/captions
+    const editedImages = uploadJson.school.flying_images.map((img, idx) => ({
+      ...img,
+      title: `Mabira View ${idx + 1}`,
+      caption: `Campus highlight ${idx + 1}`,
+    }));
+    const pubBefore = await api('/api/school/public');
+    const settingsRes = await api('/api/school/settings', {
+      method: 'PUT',
+      token: itAdminToken,
+      body: {
+        ...(pubBefore.data.school as Record<string, unknown>),
+        flying_image_interval_sec: 8,
+        flying_images: editedImages,
+      },
+    });
+    expect(settingsRes.status).toBe(200);
+
+    // 4. Public endpoint exposes the 5 photos and 8s interval for Login/Overview showcase
+    const pubAfter = await api('/api/school/public');
+    expect(pubAfter.status).toBe(200);
+    const pubSchool = pubAfter.data.school as {
+      flying_images: Array<{ id: string; title: string }>;
+      flying_image_interval_sec: number;
+    };
+    expect(pubSchool.flying_images.length).toBe(5);
+    expect(pubSchool.flying_images[0].title).toBe('Mabira View 1');
+    expect(pubSchool.flying_image_interval_sec).toBe(8);
+
+    // 5. Remove one flying photo cleanly
+    const delRes = await api(`/api/school/media/flying/${encodeURIComponent(editedImages[4].id)}`, {
+      method: 'DELETE',
+      token: itAdminToken,
+    });
+    expect(delRes.status).toBe(200);
+    expect((delRes.data.school as { flying_images: unknown[] }).flying_images.length).toBe(4);
+  });
 });
-
-

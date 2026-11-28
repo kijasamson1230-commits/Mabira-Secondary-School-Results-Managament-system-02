@@ -2,12 +2,17 @@ import Database from 'better-sqlite3';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DEFAULT_A_LEVEL_RULES, DEFAULT_O_LEVEL_RULES } from '../src/shared/nectaEngine.ts';
+import type { FlyingImageItem } from '../src/shared/types.ts';
 import { deriveUsernameFromEmail } from './security.ts';
 
 const ROOT_DIR = process.cwd();
 export const DATA_DIR = path.resolve(ROOT_DIR, 'data');
-export const UPLOADS_DIR = path.resolve(ROOT_DIR, 'uploads');
-export const BACKUPS_DIR = path.resolve(ROOT_DIR, 'backups');
+export const UPLOADS_DIR = process.env.MABIRA_UPLOADS_DIR
+  ? path.resolve(process.env.MABIRA_UPLOADS_DIR)
+  : path.resolve(ROOT_DIR, 'uploads');
+export const BACKUPS_DIR = process.env.MABIRA_BACKUPS_DIR
+  ? path.resolve(process.env.MABIRA_BACKUPS_DIR)
+  : path.resolve(ROOT_DIR, 'backups');
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
@@ -38,7 +43,8 @@ export function closeDb(): void {
 export function openAndMigrateDatabase(dbPath: string): Database.Database {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
   const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
+  db.pragma('journal_mode = DELETE');
+  db.pragma('synchronous = FULL');
   db.pragma('foreign_keys = ON');
   db.pragma('busy_timeout = 5000');
 
@@ -565,6 +571,14 @@ function runMigrations(db: Database.Database): void {
         ALTER TABLE users ADD COLUMN custom_permissions_json TEXT;
         ALTER TABLE users ADD COLUMN last_login_at TEXT;
         ALTER TABLE users ADD COLUMN deactivated_at TEXT;
+      `,
+    },
+    {
+      version: 6,
+      name: 'flying_images_carousel_settings',
+      sql: `
+        ALTER TABLE school_settings ADD COLUMN flying_images_json TEXT NOT NULL DEFAULT '[]';
+        ALTER TABLE school_settings ADD COLUMN flying_image_interval_sec INTEGER NOT NULL DEFAULT 5;
       `,
     },
   ];
@@ -1631,4 +1645,43 @@ export async function restoreDatabaseFromFile(sourcePath: string, actorId: numbe
     }
     throw err;
   }
+}
+
+export function parseFlyingImagesJson(raw: unknown): FlyingImageItem[] {
+  if (typeof raw !== 'string' || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is FlyingImageItem =>
+          Boolean(item) &&
+          typeof item.id === 'string' &&
+          typeof item.url === 'string' &&
+          (item.url.startsWith('/uploads/') || item.url.startsWith('/src/assets/'))
+      )
+      .slice(0, 12)
+      .map((item) => ({
+        id: item.id,
+        url: item.url,
+        title: typeof item.title === 'string' ? item.title.slice(0, 80) : '',
+        caption: typeof item.caption === 'string' ? item.caption.slice(0, 160) : '',
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function hydrateSchoolSettings<T extends Record<string, unknown>>(row: T | undefined): T | undefined {
+  if (!row) return row;
+  const intervalRaw = Number(row.flying_image_interval_sec);
+  const flying_image_interval_sec =
+    Number.isFinite(intervalRaw) && intervalRaw >= 2 && intervalRaw <= 120
+      ? Math.round(intervalRaw)
+      : 5;
+  return {
+    ...row,
+    flying_image_interval_sec,
+    flying_images: parseFlyingImagesJson(row.flying_images_json),
+  };
 }

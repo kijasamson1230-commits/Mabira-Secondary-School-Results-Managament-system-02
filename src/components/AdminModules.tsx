@@ -1,11 +1,15 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   Activity,
+  ArrowLeft,
+  ArrowRight,
   Ban,
   CheckCircle2,
+  Clock,
   Database,
   Download,
   Edit3,
+  Images,
   KeyRound,
   Lock,
   Mail,
@@ -1392,12 +1396,17 @@ export function SchoolIdentityModule({
 }) {
   const [form, setForm] = useState<SchoolSettings>(school);
   const [saving, setSaving] = useState(false);
+  const [uploadingFlying, setUploadingFlying] = useState(false);
+  const [savingFlying, setSavingFlying] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     setForm(school);
   }, [school]);
+
+  const flyingImages = form.flying_images ?? [];
+  const flyingIntervalSec = form.flying_image_interval_sec ?? 5;
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
@@ -1410,7 +1419,7 @@ export function SchoolIdentityModule({
         body: form,
       });
       onUpdated(res.school);
-      setNotice('School identity and report header/footer settings saved.');
+      setNotice('School identity, flying showcase settings, and report header/footer saved.');
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to save settings.');
     } finally {
@@ -1446,6 +1455,93 @@ export function SchoolIdentityModule({
       setNotice(`Removed ${slot.replace('_', ' ')} image.`);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Remove failed.');
+    }
+  }
+
+  async function handleUploadFlyingPhotos(fileList: FileList | null, replaceId?: string) {
+    if (!fileList || fileList.length === 0) return;
+    setError(null);
+    setNotice(null);
+    setUploadingFlying(true);
+    const fd = new FormData();
+    for (const f of Array.from(fileList)) {
+      fd.append('files', f);
+    }
+    if (replaceId) {
+      fd.append('replaceId', replaceId);
+    }
+    try {
+      const res = await apiRequest<{ school: SchoolSettings; addedCount: number }>(
+        '/api/school/media/flying',
+        {
+          method: 'POST',
+          body: fd,
+          isFormData: true,
+        }
+      );
+      onUpdated(res.school);
+      setNotice(
+        replaceId
+          ? 'Flying showcase photo replaced successfully.'
+          : `Uploaded ${res.addedCount} flying showcase photo(s). Total active: ${res.school.flying_images?.length ?? 0}.`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to upload flying showcase photo(s).');
+    } finally {
+      setUploadingFlying(false);
+    }
+  }
+
+  async function handleDeleteFlyingPhoto(imageId: string) {
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ school: SchoolSettings }>(
+        `/api/school/media/flying/${encodeURIComponent(imageId)}`,
+        { method: 'DELETE' }
+      );
+      onUpdated(res.school);
+      setNotice('Removed photo from flying showcase.');
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to remove flying photo.');
+    }
+  }
+
+  function handleMoveFlyingPhoto(idx: number, delta: -1 | 1) {
+    const nextIdx = idx + delta;
+    if (nextIdx < 0 || nextIdx >= flyingImages.length) return;
+    const copy = [...flyingImages];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(nextIdx, 0, moved);
+    setForm((prev) => ({ ...prev, flying_images: copy }));
+  }
+
+  function handleEditFlyingField(idx: number, field: 'title' | 'caption', value: string) {
+    const copy = flyingImages.map((item, i) => (i === idx ? { ...item, [field]: value } : item));
+    setForm((prev) => ({ ...prev, flying_images: copy }));
+  }
+
+  async function handleSaveFlyingConfig() {
+    setSavingFlying(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest<{ school: SchoolSettings }>('/api/school/settings', {
+        method: 'PUT',
+        body: {
+          ...form,
+          flying_images: flyingImages,
+          flying_image_interval_sec: Math.min(120, Math.max(2, Number(flyingIntervalSec) || 5)),
+        },
+      });
+      onUpdated(res.school);
+      setNotice(
+        `Saved flying showcase settings (${res.school.flying_images?.length ?? 0} photos, rotating every ${res.school.flying_image_interval_sec ?? 5}s).`
+      );
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to save flying showcase settings.');
+    } finally {
+      setSavingFlying(false);
     }
   }
 
@@ -1510,6 +1606,260 @@ export function SchoolIdentityModule({
             </div>
           </div>
         ))}
+      </div>
+
+      {/* Flying Showcase Images (Minimum 5 Photos + Time Interval Setting) */}
+      <div className="space-y-5 rounded-xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-100 pb-4">
+          <div className="flex items-start gap-3">
+            <div className="rounded-lg bg-emerald-900/10 p-2.5 text-emerald-900">
+              <Images className="h-5 w-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-900">
+                Flying Showcase Photos &amp; Rotation Time Interval
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-600">
+                Upload at least 5 school/campus photos (up to 12 max) that smoothly float and rotate on the Login and Overview screens using your configured interval.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold ${
+                flyingImages.length >= 5
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-900'
+                  : 'border-amber-200 bg-amber-50 text-amber-900'
+              }`}
+            >
+              {flyingImages.length >= 5 ? (
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+              ) : (
+                <Upload className="h-3.5 w-3.5 text-amber-700" />
+              )}
+              {flyingImages.length >= 5
+                ? `${flyingImages.length} Photos Active (5+ Met)`
+                : `${flyingImages.length} / 5 Minimum Photos Uploaded`}
+            </span>
+
+            <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-emerald-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 whitespace-nowrap">
+              <Upload className="h-3.5 w-3.5" />
+              {uploadingFlying ? 'Uploading...' : 'Upload 5+ Photos at Once'}
+              <input
+                type="file"
+                multiple
+                disabled={uploadingFlying || flyingImages.length >= 12}
+                accept="image/png,image/jpeg,image/webp"
+                className="hidden"
+                onChange={(e) => {
+                  void handleUploadFlyingPhotos(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+            </label>
+          </div>
+        </div>
+
+        {/* Time Interval Setting & Display Toggle */}
+        <div className="grid grid-cols-1 gap-4 rounded-xl border border-slate-200 bg-slate-50/70 p-4 lg:grid-cols-12 lg:items-center">
+          <div className="lg:col-span-5">
+            <label className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+              <Clock className="h-3.5 w-3.5 text-emerald-900" />
+              Rotation Time Interval (Seconds per Photo)
+            </label>
+            <div className="flex items-center gap-3">
+              <input
+                type="range"
+                min={2}
+                max={60}
+                value={Math.min(60, Math.max(2, flyingIntervalSec))}
+                onChange={(e) =>
+                  setForm((prev) => ({
+                    ...prev,
+                    flying_image_interval_sec: Number(e.target.value),
+                  }))
+                }
+                className="h-2 w-full cursor-pointer accent-emerald-900"
+              />
+              <div className="flex items-center gap-1">
+                <input
+                  type="number"
+                  min={2}
+                  max={120}
+                  value={flyingIntervalSec}
+                  onChange={(e) =>
+                    setForm((prev) => ({
+                      ...prev,
+                      flying_image_interval_sec: Math.min(120, Math.max(2, Number(e.target.value) || 2)),
+                    }))
+                  }
+                  className="font-mono-tabular w-16 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-center text-sm font-semibold text-slate-900"
+                />
+                <span className="text-xs font-medium text-slate-600">sec</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="lg:col-span-4">
+            <p className="mb-1.5 text-xs font-semibold text-slate-700">Quick Interval Presets</p>
+            <div className="flex flex-wrap gap-1.5">
+              {[3, 5, 8, 10, 15, 30].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onClick={() =>
+                    setForm((prev) => ({ ...prev, flying_image_interval_sec: sec }))
+                  }
+                  className={`font-mono-tabular rounded-lg border px-2.5 py-1 text-xs font-semibold transition ${
+                    flyingIntervalSec === sec
+                      ? 'border-emerald-900 bg-emerald-900 text-white'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {sec}s
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2 lg:col-span-3 lg:items-end">
+            <label className="flex items-center gap-2 text-xs font-medium text-slate-700">
+              <input
+                type="checkbox"
+                checked={Boolean(form.show_ambient_images)}
+                onChange={(e) =>
+                  setForm((prev) => ({ ...prev, show_ambient_images: e.target.checked ? 1 : 0 }))
+                }
+              />
+              Enable on Login &amp; Overview
+            </label>
+            <button
+              type="button"
+              onClick={() => void handleSaveFlyingConfig()}
+              disabled={savingFlying}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-900 px-3.5 py-2 text-xs font-semibold text-white hover:bg-emerald-800 disabled:opacity-60 whitespace-nowrap"
+            >
+              {savingFlying ? 'Saving...' : 'Save Interval & Captions'}
+            </button>
+          </div>
+        </div>
+
+        {/* 5+ Photo Cards Grid (Uploaded photos + empty slots up to 5 minimum) */}
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          {flyingImages.map((img, idx) => (
+            <div
+              key={img.id}
+              className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/40 p-3"
+            >
+              <div>
+                <div className="mb-2 flex items-center justify-between text-[11px] font-bold text-slate-700">
+                  <span>Photo #{idx + 1}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => handleMoveFlyingPhoto(idx, -1)}
+                      title="Move earlier"
+                      className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                    >
+                      <ArrowLeft className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === flyingImages.length - 1}
+                      onClick={() => handleMoveFlyingPhoto(idx, 1)}
+                      title="Move later"
+                      className="rounded border border-slate-200 bg-white p-1 text-slate-600 hover:bg-slate-100 disabled:opacity-35"
+                    >
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                  </div>
+                </div>
+
+                <div className="h-28 overflow-hidden rounded-lg border border-slate-200 bg-white">
+                  <SchoolImage
+                    src={img.url}
+                    alt={img.title || `Flying photo ${idx + 1}`}
+                    className="h-full w-full object-cover"
+                  />
+                </div>
+
+                <div className="mt-2.5 space-y-1.5">
+                  <input
+                    type="text"
+                    value={img.title}
+                    onChange={(e) => handleEditFlyingField(idx, 'title', e.target.value)}
+                    placeholder={`Photo ${idx + 1} title`}
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs font-semibold text-slate-900"
+                  />
+                  <input
+                    type="text"
+                    value={img.caption}
+                    onChange={(e) => handleEditFlyingField(idx, 'caption', e.target.value)}
+                    placeholder="Short caption..."
+                    className="w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] text-slate-600"
+                  />
+                </div>
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-200 pt-2">
+                <label className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-emerald-900 hover:underline">
+                  <Upload className="h-3 w-3" />
+                  Replace
+                  <input
+                    type="file"
+                    accept="image/png,image/jpeg,image/webp"
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadFlyingPhotos(e.target.files, img.id);
+                      e.target.value = '';
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  onClick={() => void handleDeleteFlyingPhoto(img.id)}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-700 hover:underline"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Remove
+                </button>
+              </div>
+            </div>
+          ))}
+
+          {Array.from({ length: Math.max(0, 5 - flyingImages.length) }).map((_, emptyIdx) => {
+            const slotNumber = flyingImages.length + emptyIdx + 1;
+            return (
+              <label
+                key={`empty-slot-${slotNumber}`}
+                className="flex min-h-[210px] cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-slate-300 bg-slate-50/60 p-4 text-center transition hover:border-emerald-800 hover:bg-emerald-50/40"
+              >
+                <div className="rounded-full bg-white p-2.5 text-emerald-900 shadow-sm">
+                  <Upload className="h-4 w-4" />
+                </div>
+                <p className="mt-2.5 text-xs font-bold text-slate-800">
+                  Photo Slot #{slotNumber}
+                </p>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Click to upload PNG, JPG, or WEBP (select 1 or multiple)
+                </p>
+                <input
+                  type="file"
+                  multiple
+                  disabled={uploadingFlying}
+                  accept="image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleUploadFlyingPhotos(e.target.files);
+                    e.target.value = '';
+                  }}
+                />
+              </label>
+            );
+          })}
+        </div>
       </div>
 
       {/* Editable School Metadata Form */}

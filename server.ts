@@ -10,10 +10,13 @@ import {
   UPLOADS_DIR,
   createDatabaseBackup,
   getDb,
+  hydrateSchoolSettings,
   logAuditEvent,
+  parseFlyingImagesJson,
   restoreDatabaseFromFile,
   validateSqliteBackupFile,
 } from './server/db.ts';
+import type { FlyingImageItem } from './src/shared/types.ts';
 import {
   ALL_PERMISSIONS,
   createRateLimiter,
@@ -303,7 +306,9 @@ export function createApp() {
 
   app.get('/api/school/public', (_req, res) => {
     const db = getDb();
-    const school = db.prepare('SELECT * FROM school_settings WHERE id = 1').get();
+    const school = hydrateSchoolSettings(
+      db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+    );
     const itAdminCount = (
       db
         .prepare(`
@@ -1541,7 +1546,34 @@ export function createApp() {
       primary_color: /^#[0-9A-Fa-f]{6}$/.test(b.primary_color) ? b.primary_color : '#064E3B',
       accent_color: /^#[0-9A-Fa-f]{6}$/.test(b.accent_color) ? b.accent_color : '#B45309',
       show_ambient_images: b.show_ambient_images ? 1 : 0,
+      flying_image_interval_sec: Math.min(
+        120,
+        Math.max(2, Math.round(Number(b.flying_image_interval_sec) || 5))
+      ),
     };
+
+    const existingRow = db
+      .prepare('SELECT flying_images_json FROM school_settings WHERE id = 1')
+      .get() as { flying_images_json?: string } | undefined;
+    let nextFlyingImagesJson = existingRow?.flying_images_json || '[]';
+
+    if (Array.isArray(b.flying_images)) {
+      const sanitizedList: FlyingImageItem[] = (b.flying_images as Array<Record<string, unknown>>)
+        .filter(
+          (item) =>
+            item &&
+            typeof item.url === 'string' &&
+            (item.url.startsWith('/uploads/') || item.url.startsWith('/src/assets/'))
+        )
+        .slice(0, 12)
+        .map((item, idx) => ({
+          id: sanitizeText(item.id, 64) || `fly_${idx + 1}`,
+          url: String(item.url),
+          title: sanitizeText(item.title, 80),
+          caption: sanitizeText(item.caption, 160),
+        }));
+      nextFlyingImagesJson = JSON.stringify(sanitizedList);
+    }
 
     db.prepare(`
       UPDATE school_settings
@@ -1549,7 +1581,8 @@ export function createApp() {
           phone_primary = ?, phone_secondary = ?, email = ?, motto = ?,
           registration_number = ?, headmaster_name = ?, headmaster_title = ?,
           report_header = ?, report_footer = ?, primary_color = ?, accent_color = ?,
-          show_ambient_images = ?, updated_at = datetime('now')
+          show_ambient_images = ?, flying_image_interval_sec = ?, flying_images_json = ?,
+          updated_at = datetime('now')
       WHERE id = 1
     `).run(
       fields.school_name,
@@ -1568,7 +1601,9 @@ export function createApp() {
       fields.report_footer,
       fields.primary_color,
       fields.accent_color,
-      fields.show_ambient_images
+      fields.show_ambient_images,
+      fields.flying_image_interval_sec,
+      nextFlyingImagesJson
     );
 
     logAuditEvent({
@@ -1580,9 +1615,168 @@ export function createApp() {
       ipAddress: req.ip,
     });
 
-    const updated = db.prepare('SELECT * FROM school_settings WHERE id = 1').get();
+    const updated = hydrateSchoolSettings(
+      db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+    );
     res.json({ school: updated });
   });
+
+  app.post(
+    '/api/school/media/flying',
+    requireAuth,
+    requirePermission('system.media.manage'),
+    imageUpload.fields([
+      { name: 'files', maxCount: 12 },
+      { name: 'file', maxCount: 1 },
+    ]),
+    (req: AuthenticatedRequest, res) => {
+      const uploadedFilesMap = (req.files || {}) as Record<string, Express.Multer.File[]>;
+      const files: Express.Multer.File[] = [
+        ...(uploadedFilesMap.files || []),
+        ...(uploadedFilesMap.file || []),
+      ];
+      if (files.length === 0) {
+        return res.status(400).json({ error: 'Please select at least one valid PNG, JPEG, or WEBP image.' });
+      }
+
+      const db = getDb();
+      const row = db
+        .prepare('SELECT flying_images_json FROM school_settings WHERE id = 1')
+        .get() as { flying_images_json?: string } | undefined;
+      const current = parseFlyingImagesJson(row?.flying_images_json);
+
+      const replaceId = sanitizeText(req.body?.replaceId || req.query?.replaceId, 64);
+      const customTitle = sanitizeText(req.body?.title, 80);
+      const customCaption = sanitizeText(req.body?.caption, 160);
+
+      if (!replaceId && current.length + files.length > 12) {
+        return res.status(400).json({
+          error: `Maximum of 12 flying showcase photos supported (currently ${current.length}). Remove older photos before adding ${files.length} more.`,
+        });
+      }
+
+      const validatedBuffers: Array<{ buffer: Buffer; ext: string; origName: string }> = [];
+      for (const f of files) {
+        const detected = detectImageType(f.buffer);
+        if (!detected) {
+          return res.status(400).json({
+            error: `File "${sanitizeText(f.originalname, 80)}" is not a valid PNG, JPEG, or WEBP image.`,
+          });
+        }
+        validatedBuffers.push({ buffer: f.buffer, ext: detected.ext, origName: f.originalname });
+      }
+
+      const addedItems: FlyingImageItem[] = [];
+      for (let i = 0; i < validatedBuffers.length; i++) {
+        const item = validatedBuffers[i];
+        const filename = `school_flying_${crypto.randomUUID()}${item.ext}`;
+        const destPath = path.resolve(UPLOADS_DIR, filename);
+        if (!destPath.startsWith(UPLOADS_DIR + path.sep)) {
+          return res.status(400).json({ error: 'Invalid upload destination.' });
+        }
+        fs.writeFileSync(destPath, item.buffer);
+        const baseName = path
+          .basename(item.origName, path.extname(item.origName))
+          .replace(/[_-]+/g, ' ')
+          .trim()
+          .slice(0, 60);
+
+        addedItems.push({
+          id: replaceId && i === 0 ? replaceId : `fly_${crypto.randomUUID().slice(0, 8)}`,
+          url: `/uploads/${filename}`,
+          title: customTitle || baseName || `Campus Photo ${current.length + i + 1}`,
+          caption: customCaption || 'Mabira Secondary School · Academic & Campus Life',
+        });
+      }
+
+      let nextList: FlyingImageItem[];
+      if (replaceId) {
+        const idx = current.findIndex((c) => c.id === replaceId);
+        if (idx >= 0) {
+          const oldUrl = current[idx].url;
+          nextList = [...current];
+          nextList[idx] = {
+            ...addedItems[0],
+            title: customTitle || current[idx].title || addedItems[0].title,
+            caption: customCaption || current[idx].caption || addedItems[0].caption,
+          };
+          if (oldUrl.startsWith('/uploads/')) {
+            const oldFile = path.resolve(UPLOADS_DIR, path.basename(oldUrl));
+            if (oldFile.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(oldFile)) {
+              fs.unlinkSync(oldFile);
+            }
+          }
+        } else {
+          nextList = [...current, ...addedItems].slice(0, 12);
+        }
+      } else {
+        nextList = [...current, ...addedItems].slice(0, 12);
+      }
+
+      db.prepare(
+        "UPDATE school_settings SET flying_images_json = ?, updated_at = datetime('now') WHERE id = 1"
+      ).run(JSON.stringify(nextList));
+
+      logAuditEvent({
+        userId: req.user!.id,
+        userEmail: req.user!.email,
+        action: 'SCHOOL_FLYING_IMAGES_UPLOADED',
+        entityType: 'SCHOOL_SETTINGS',
+        entityId: 'flying',
+        details: { addedCount: addedItems.length, totalCount: nextList.length },
+        ipAddress: req.ip,
+      });
+
+      const school = hydrateSchoolSettings(
+        db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+      );
+      res.json({ school, addedCount: addedItems.length });
+    }
+  );
+
+  app.delete(
+    '/api/school/media/flying/:imageId',
+    requireAuth,
+    requirePermission('system.media.manage'),
+    (req: AuthenticatedRequest, res) => {
+      const imageId = sanitizeText(req.params.imageId, 64);
+      const db = getDb();
+      const row = db
+        .prepare('SELECT flying_images_json FROM school_settings WHERE id = 1')
+        .get() as { flying_images_json?: string } | undefined;
+      const current = parseFlyingImagesJson(row?.flying_images_json);
+      const target = current.find((img) => img.id === imageId);
+      if (!target) {
+        return res.status(404).json({ error: 'Flying showcase photo not found.' });
+      }
+
+      const nextList = current.filter((img) => img.id !== imageId);
+      db.prepare(
+        "UPDATE school_settings SET flying_images_json = ?, updated_at = datetime('now') WHERE id = 1"
+      ).run(JSON.stringify(nextList));
+
+      if (target.url.startsWith('/uploads/')) {
+        const full = path.resolve(UPLOADS_DIR, path.basename(target.url));
+        if (full.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(full)) {
+          fs.unlinkSync(full);
+        }
+      }
+
+      logAuditEvent({
+        userId: req.user!.id,
+        userEmail: req.user!.email,
+        action: 'SCHOOL_FLYING_IMAGE_REMOVED',
+        entityType: 'SCHOOL_SETTINGS',
+        entityId: imageId,
+        ipAddress: req.ip,
+      });
+
+      const school = hydrateSchoolSettings(
+        db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+      );
+      res.json({ school });
+    }
+  );
 
   app.post(
     '/api/school/media/:slot',
@@ -1627,7 +1821,9 @@ export function createApp() {
         ipAddress: req.ip,
       });
 
-      const school = db.prepare('SELECT * FROM school_settings WHERE id = 1').get();
+      const school = hydrateSchoolSettings(
+        db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+      );
       res.json({ school, urlPath });
     }
   );
@@ -1655,7 +1851,9 @@ export function createApp() {
       ipAddress: req.ip,
     });
 
-    const school = db.prepare('SELECT * FROM school_settings WHERE id = 1').get();
+    const school = hydrateSchoolSettings(
+      db.prepare('SELECT * FROM school_settings WHERE id = 1').get() as Record<string, unknown> | undefined
+    );
     res.json({ school });
   });
 
