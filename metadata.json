@@ -1,0 +1,6 @@
+{
+  "name": "Mabira Secondary School Results Management System",
+  "description": "Academic examination, NECTA-aligned grading, analytics, report card generation, and parent notification system for Mabira Secondary School, Kyerwa District Council, Kagera Region, Tanzania.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
